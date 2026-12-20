@@ -367,6 +367,14 @@ changes.
   cached for five minutes, and a call the hook cannot validate goes through,
   so real connection errors still show. Setup is in `hooks/devin/README.md`.
   ([#2261](https://github.com/MemPalace/mempalace/pull/2261))
+- **Romanian locale `ro`, with BM25 stop words for lexical search.** CLI strings,
+  the AAAK instruction, entity-detection patterns and a `regex.stop_words` list of
+  Romanian function words (articles, prepositions, conjunctions, pronouns and
+  clitics, forms of *a fi* / *a avea* / *a vrea*, topic-free adverbs). Each word is
+  listed with comma-below diacritics (`și`, `ț`), the legacy cedilla spelling
+  (`şi`) and the diacritic-less spelling people type (`si`, `pana`, `intr`), so
+  `lang: ro` filters them whichever way a drawer was written.
+  ([#2922](https://github.com/MemPalace/mempalace/pull/2922))
 
 ### Performance
 
