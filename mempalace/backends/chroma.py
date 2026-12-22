@@ -2093,6 +2093,26 @@ def _persisted_metadata_fields(obj: object) -> tuple[object, object]:
     )
 
 
+def _label_maps_inconsistent(persisted: object, id_to_label: dict) -> bool:
+    """Return True when the two label maps positively contradict each other.
+
+    A missing or non-dict ``label_to_id`` is not proof of inconsistency: it
+    says nothing about ``id_to_label``, so it returns False here and the
+    caller decides what an absent map means. A dict ``label_to_id`` whose
+    size differs from ``id_to_label``, or that maps a label back to a
+    different id, cannot describe the same live elements.
+    """
+    label_to_id = _persisted_metadata_value(persisted, "label_to_id")
+    if not isinstance(label_to_id, dict):
+        return False
+    if len(label_to_id) != len(id_to_label):
+        return True
+    try:
+        return not all(label_to_id.get(label) == item_id for item_id, label in id_to_label.items())
+    except TypeError:
+        return True
+
+
 def _missing_dimensionality_appears_recoverable(
     persisted: object, id_to_label: dict, seg_dir: str
 ) -> bool:
@@ -2123,12 +2143,9 @@ def _missing_dimensionality_appears_recoverable(
     # carries total_elements_added > label_count. Require >= (not ==), otherwise
     # every post-deletion dim-None segment is wrongly quarantined; the
     # label-map size and bijection checks still reject inconsistent label maps.
-    if int(total) < label_count or len(label_to_id) != label_count:
+    if int(total) < label_count or _label_maps_inconsistent(persisted, id_to_label):
         return False
-    try:
-        return all(label_to_id.get(label) == item_id for item_id, label in id_to_label.items())
-    except TypeError:
-        return False
+    return True
 
 
 # Stability gate for the invalid-metadata quarantine. A torn read of
@@ -2282,28 +2299,42 @@ def quarantine_invalid_hnsw_metadata(palace_path: str) -> list[str]:
                     reason = f"invalid id_to_label type {type(id_to_label).__name__}"
                 else:
                     has_labels = bool(id_to_label)
-                    if (
-                        has_labels
-                        and dimensionality is None
-                        and not _missing_dimensionality_appears_recoverable(
-                            persisted, id_to_label, seg_dir
-                        )
-                    ):
-                        reason = (
-                            "labels present but dimensionality is missing or invalid "
-                            f"({dimensionality!r})"
-                        )
-                    elif (
-                        has_labels
-                        and dimensionality is not None
-                        and not _valid_dimensionality(dimensionality)
-                    ):
-                        reason = (
-                            "labels present but dimensionality is missing or invalid "
-                            f"({dimensionality!r})"
-                        )
-                    elif dimensionality is not None and not _valid_dimensionality(dimensionality):
+                    if dimensionality is not None and not _valid_dimensionality(dimensionality):
                         reason = f"invalid dimensionality {dimensionality!r}"
+                    elif has_labels and dimensionality is None:
+                        # Only a positively invalid (non-None) dimensionality
+                        # is corruption on its own. chromadb 1.5.x itself
+                        # persists dimensionality=None alongside live labels
+                        # during/after a partial HNSW flush, and raw Chroma
+                        # loads and queries such segments fine, so None
+                        # means "unknown", not "corrupt". Quarantining it
+                        # destroyed a working index on every open; preserve
+                        # the segment and let Chroma derive the
+                        # dimensionality itself. Label maps that positively
+                        # contradict each other are different: that is
+                        # corruption whatever the dimensionality, so those
+                        # segments still quarantine.
+                        if _label_maps_inconsistent(persisted, id_to_label):
+                            reason = "inconsistent id_to_label and label_to_id label maps"
+                        elif _missing_dimensionality_appears_recoverable(
+                            persisted, id_to_label, seg_dir
+                        ):
+                            logger.debug(
+                                "Preserving HNSW segment %s with dimensionality=None "
+                                "and %d labels: metadata appears recoverable",
+                                seg_dir,
+                                len(id_to_label),
+                            )
+                        else:
+                            logger.warning(
+                                "Preserving HNSW segment %s with dimensionality=None "
+                                "and %d labels: chromadb 1.5.x writes None for a "
+                                "working index, so treating it as unknown rather "
+                                "than corruption and leaving the segment for "
+                                "Chroma to load",
+                                seg_dir,
+                                len(id_to_label),
+                            )
 
         if reason is None:
             continue
