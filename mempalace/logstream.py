@@ -526,12 +526,16 @@ class Logstream:
 
             CREATE INDEX IF NOT EXISTS events_stream_created_idx
                 ON events(stream, created_at);
+            CREATE INDEX IF NOT EXISTS events_stream_rowid_idx
+                ON events(+stream);
             CREATE INDEX IF NOT EXISTS events_correlation_rowid_idx
                 ON events(correlation_id);
             CREATE INDEX IF NOT EXISTS events_to_agent_rowid_idx
                 ON events(to_agent);
             CREATE INDEX IF NOT EXISTS events_type_rowid_idx
                 ON events(type);
+            CREATE INDEX IF NOT EXISTS events_stream_room_rowid_idx
+                ON events(stream, room);
 
             CREATE TABLE IF NOT EXISTS artifacts (
                 id TEXT PRIMARY KEY,
@@ -1083,8 +1087,26 @@ class Logstream:
 
         where = []
         params = []
+        # SQLite matches expression indexes by syntax. Opt in to the +stream
+        # index only for plain stream pages, where its implicit rowid suffix
+        # avoids sorting the whole stream. A second ordinary stream index can
+        # displace the correlation or recipient index on existing databases.
+        # Room queries need the (stream, room) index to skip unrelated events.
+        stream_page = all(
+            value is None
+            for value in (
+                room,
+                topic,
+                type,
+                from_agent,
+                correlation_id,
+                status,
+                to_agent,
+                since_created_at,
+            )
+        )
         for column, value in (
-            ("stream", stream),
+            ("+stream" if stream_page else "stream", stream),
             ("room", room),
             ("topic", topic),
             ("type", type),
